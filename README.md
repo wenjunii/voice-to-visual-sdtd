@@ -443,9 +443,11 @@ The live/replay command returns exit code `0` for normal Ctrl+C or completed rep
 
 Terminal failure status persists through cleanup, including a worker crash after shutdown was already requested. The `session_stop` log includes `exit_code`, and embedded callers can read `pipeline.exit_code` after `close()` has joined the workers.
 
-Startup uses the same cleanup path. If a worker cannot be created or started, the runtime cancels and joins any workers that already started, stops OSC controls, and closes the output publisher, backend, and owned log session before propagating the original error. The `worker_start_error` log identifies the worker that failed. Shutdown waits for worker startup registration to finish so it cannot close resources underneath a newly started worker. A stopped pipeline cannot be restarted.
+If pipeline construction fails or is interrupted, the constructor closes any OSC publisher, transcription backend, and log session it has already created. Caller-supplied components stay open when construction fails. Cleanup errors are logged as `initialization_cleanup_error` when logging is available, and the caller receives the original startup error.
 
-If the OSC control thread cannot start, its bound UDP socket is released. An interrupted OSC startup also stops any control thread that already started, allowing the port to be reused. Ctrl+C during pipeline startup follows normal cooperative shutdown.
+If a worker cannot be created or started, the runtime cancels and joins any workers that already started, stops OSC controls, and closes the output publisher, backend, and owned log session before propagating the original error. The `worker_start_error` log identifies the worker that failed. Shutdown waits for worker startup registration to finish so it cannot close resources underneath a newly started worker. A stopped pipeline cannot be restarted.
+
+If the OSC control thread cannot start, its bound UDP socket is released. An interrupted OSC startup also stops any control thread that already started, allowing the port to be reused. Ctrl+C while the listener or workers are starting follows normal cooperative shutdown.
 
 OSC listener construction, startup, and ownership registration are serialized with shutdown. If an embedded caller closes the pipeline during OSC startup, cleanup waits for registration, stops the listener, and only then closes output, backend, and log resources. Cancellation during that startup step skips audio/transcription worker startup. Starting OSC controls again while a listener is already owned, or after shutdown has been requested, raises an error without opening or replacing a listener; disabled OSC controls remain a no-op.
 
@@ -618,7 +620,7 @@ Online retry-timing tests cover invalid and overflowing numeric hints, HTTP date
 
 Runtime exit-code tests run the command entry point with real worker threads and simulated audio/backends. They cover audio open/read failures, both worker crash paths, failures during shutdown, normal Ctrl+C, completed replay, recovered microphone outages, and isolated transcription failures while verifying ordered cleanup and the final session log.
 
-Startup regression tests cover failure to create or start either worker, direct and command-line startup, interruption before and after a thread starts, concurrent startup/shutdown, and cleanup order. OSC tests verify that a failed control-thread startup releases its loopback port for reuse and that duplicate starts preserve the existing listener.
+Startup regression tests cover cleanup after a partial construction failure, interruption, cleanup errors, and ownership of caller-supplied components. They also cover failure to create or start either worker, direct and command-line startup, interruption before and after a thread starts, concurrent startup/shutdown, and cleanup order. OSC tests verify that a failed control-thread startup releases its loopback port for reuse and that duplicate starts preserve the existing listener.
 
 OSC lifecycle tests use event-controlled startup pauses to cover concurrent shutdown during listener construction and startup, failed or interrupted starts, late and duplicate starts, and bind-failure recovery. A real loopback listener verifies that cancellation skips runtime workers, joins the OSC thread, releases its UDP port, and closes resources exactly once.
 
