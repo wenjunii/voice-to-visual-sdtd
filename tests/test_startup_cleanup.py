@@ -1,11 +1,101 @@
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from io import StringIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from tests.test_transcriber_controls import make_pipeline
-from transcriber import main
+from runtime_config import RuntimeConfig
+from tests.test_transcriber_controls import make_backend_adapter, make_pipeline
+from transcriber import RealTimePipeline, main
+
+
+class PipelineConstructionCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.log_session = Mock(path=None)
+        self.backend = make_backend_adapter()
+        self.publisher = Mock()
+        self.closed = Mock()
+        self.closed.attach_mock(self.log_session.close, "logs")
+        self.closed.attach_mock(self.backend.close, "backend")
+        self.closed.attach_mock(self.publisher.close, "osc")
+
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch(
+            "transcriber.RuntimeLogSession", return_value=self.log_session,
+        ))
+        self.backend_factory = patches.enter_context(patch(
+            "transcriber.create_transcription_backend", return_value=self.backend,
+        ))
+        self.osc_factory = patches.enter_context(patch(
+            "transcriber.OscOutputPublisher", return_value=self.publisher,
+        ))
+        self.budgeter_factory = patches.enter_context(patch.object(
+            RealTimePipeline, "create_prompt_budgeter", return_value=None,
+        ))
+
+    def construct(self, **components):
+        return RealTimePipeline(
+            config=RuntimeConfig(), enable_vad=False, **components,
+        )
+
+    def test_backend_setup_failure_closes_the_owned_log_session(self):
+        failure = RuntimeError("simulated backend initialization failure")
+        self.backend_factory.side_effect = failure
+
+        with self.assertRaises(RuntimeError) as raised:
+            self.construct()
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(self.closed.mock_calls, [call.logs()])
+        self.osc_factory.assert_not_called()
+        event = self.log_session.logger.return_value.error.call_args.kwargs["extra"]
+        self.assertEqual(event["event"], "backend_initialization_error")
+
+    def test_osc_setup_failure_closes_the_backend_and_log_session(self):
+        failure = OSError("simulated OSC socket setup failure")
+        self.osc_factory.side_effect = failure
+
+        with self.assertRaises(OSError) as raised:
+            self.construct()
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(self.closed.mock_calls, [call.backend(), call.logs()])
+
+    def test_interrupted_setup_closes_resources_even_if_a_close_fails(self):
+        interruption = KeyboardInterrupt()
+        self.budgeter_factory.side_effect = interruption
+        self.publisher.close.side_effect = OSError("simulated close failure")
+
+        with self.assertRaises(KeyboardInterrupt) as raised:
+            self.construct()
+
+        self.assertIs(raised.exception, interruption)
+        self.assertEqual(self.closed.mock_calls, [call.osc(), call.backend(), call.logs()])
+        warning = self.log_session.logger.return_value.warning
+        self.assertEqual(warning.call_args.kwargs["extra"]["event"], "initialization_cleanup_error")
+        self.assertEqual(warning.call_args.kwargs["extra"]["resource"], "OSC publisher")
+
+    def test_failed_construction_leaves_caller_supplied_components_open(self):
+        self.budgeter_factory.side_effect = RuntimeError("simulated prompt setup failure")
+
+        with self.assertRaisesRegex(RuntimeError, "prompt setup failure"):
+            self.construct(
+                backend_adapter=self.backend,
+                output_publisher=self.publisher,
+                log_session=self.log_session,
+            )
+
+        self.assertEqual(self.closed.mock_calls, [])
+
+    def test_successful_construction_defers_cleanup_until_close(self):
+        pipeline = self.construct()
+        self.addCleanup(pipeline.close)
+        self.assertEqual(self.closed.mock_calls, [])
+
+        pipeline.close()
+
+        self.assertEqual(self.closed.mock_calls, [call.osc(), call.backend(), call.logs()])
 
 
 class StartupCleanupTests(unittest.TestCase):

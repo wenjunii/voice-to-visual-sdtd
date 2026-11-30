@@ -3,6 +3,7 @@ import argparse
 import numpy as np
 import threading
 import time
+from contextlib import ExitStack, suppress
 
 if os.name == "nt":
     import msvcrt
@@ -311,12 +312,45 @@ class RealTimePipeline:
         self.config = (
             config if config is not None else load_runtime_config()
         )
+        # close() needs a fully initialized pipeline. Register each acquired
+        # resource here so a failure before that point also unwinds startup.
+        with ExitStack() as rollback:
+            self._initialize(
+                rollback,
+                enable_vad=enable_vad,
+                enable_osc=enable_osc,
+                enable_prompt_budget=enable_prompt_budget,
+                enable_osc_controls=enable_osc_controls,
+                backend_adapter=backend_adapter,
+                log_session=log_session,
+                audio_source=audio_source,
+                output_publisher=output_publisher,
+            )
+            rollback.pop_all()
+
+    def _initialize(
+        self,
+        rollback,
+        *,
+        enable_vad,
+        enable_osc,
+        enable_prompt_budget,
+        enable_osc_controls,
+        backend_adapter,
+        log_session,
+        audio_source,
+        output_publisher,
+    ):
         self.log_session = (
             log_session
             if log_session is not None
             else RuntimeLogSession(self.config)
         )
         self._owns_log_session = log_session is None
+        if self._owns_log_session:
+            rollback.callback(
+                self._close_failed_setup_resource, "log session", self.log_session,
+            )
         self.runtime_logger = self.log_session.logger("runtime")
         self.audio_logger = self.log_session.logger("audio")
         self.scheduler_logger = self.log_session.logger("scheduler")
@@ -336,17 +370,21 @@ class RealTimePipeline:
                 )
             )
         except Exception as exc:
-            self.runtime_logger.error(
-                "Transcription backend initialization failed",
-                extra={
-                    "event": "backend_initialization_error",
-                    "backend": self.config.transcription_backend,
-                    "error": self.clean_audio_error(exc),
-                },
-            )
-            if self._owns_log_session:
-                self.log_session.close()
+            with suppress(Exception):
+                self.runtime_logger.error(
+                    "Transcription backend initialization failed",
+                    extra={
+                        "event": "backend_initialization_error",
+                        "backend": self.config.transcription_backend,
+                        "error": self.clean_audio_error(exc),
+                    },
+                )
             raise
+        if backend_adapter is None:
+            rollback.callback(
+                self._close_failed_setup_resource, "transcription backend",
+                self.backend_adapter,
+            )
         self._backend_closed = False
         self._failure_event = threading.Event()
         self.stop_event = threading.Event()
@@ -392,6 +430,11 @@ class RealTimePipeline:
                 else NullOutputPublisher()
             )
         )
+        if output_publisher is None:
+            rollback.callback(
+                self._close_failed_setup_resource, "OSC publisher",
+                self.output_publisher,
+            )
         self.osc_control_enabled = bool(
             enable_osc_controls and self.config.osc_control_enabled
         )
@@ -487,6 +530,22 @@ class RealTimePipeline:
                 ),
             },
         )
+
+    def _close_failed_setup_resource(self, name, resource):
+        try:
+            resource.close()
+        except Exception as exc:
+            # The logger may not be ready yet or may be the resource that failed.
+            with suppress(Exception):
+                self.runtime_logger.warning(
+                    "Could not close %s after pipeline initialization failed",
+                    name,
+                    extra={
+                        "event": "initialization_cleanup_error",
+                        "resource": name,
+                        "error": self.clean_audio_error(exc),
+                    },
+                )
 
     @property
     def is_running(self):
