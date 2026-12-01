@@ -8,6 +8,7 @@ from importlib import metadata
 from pathlib import Path
 
 from audio_runtime import get_audio_input_device
+from audio_sources import load_wav_samples
 from dependency_profiles import install_command_for_backend
 from transcription_backends import required_modules_for_backend
 
@@ -24,35 +25,50 @@ def run_diagnostics(
     sample_rate,
     chunk_size,
     device=None,
+    *,
+    wav_path=None,
+    benchmark=False,
 ):
     backend = config.transcription_backend
+    local_backend = backend in {"whisper", "faster_whisper"}
     install_command = install_command_for_backend(backend)
     effective_device = device or config.whisper_device
     results = [
         DiagnosticResult("Configuration", "PASS", "validated"),
         DiagnosticResult("Dependency profile", "INFO", install_command),
     ]
+    if benchmark and not local_backend:
+        results.append(DiagnosticResult(
+            "Benchmark backend", "FAIL",
+            "select --backend whisper or --backend faster_whisper",
+        ))
     results.append(_python_result())
     results.extend(
         _cuda_results(
             effective_device,
-            required=backend in {"whisper", "faster_whisper"},
+            required=local_backend,
             install_command=install_command,
         )
     )
-    results.extend(_package_results(backend))
-    results.append(
-        _microphone_result(
-            sample_rate,
-            chunk_size,
-            config.audio_input_device_index,
+    results.extend(_package_results(backend, require_microphone=wav_path is None))
+    if wav_path is None:
+        results.append(
+            _microphone_result(
+                sample_rate,
+                chunk_size,
+                config.audio_input_device_index,
+            )
         )
-    )
-    results.append(
-        _udp_bind_result(config.osc_control_ip, config.osc_control_port)
-    )
-    results.append(_model_cache_result(config.whisper_model_size))
-    results.append(_prompt_budget_result(config))
+    else:
+        results.append(_wav_result(wav_path, sample_rate))
+    if config.osc_control_enabled and not benchmark:
+        results.append(
+            _udp_bind_result(config.osc_control_ip, config.osc_control_port)
+        )
+    if local_backend:
+        results.append(_model_cache_result(config.whisper_model_size))
+    if not benchmark:
+        results.append(_prompt_budget_result(config))
     results.append(
         _credential_result(
             "Groq credential",
@@ -135,12 +151,12 @@ def _cuda_results(device, required, install_command=None):
         return [DiagnosticResult("PyTorch", status, str(exc))]
 
 
-def _package_results(backend):
+def _package_results(backend, *, require_microphone=True):
     required_modules = required_modules_for_backend(backend)
     install_command = install_command_for_backend(backend)
     packages = {
         "python-osc": ("pythonosc", True),
-        "PyAudio": ("pyaudio", True),
+        "PyAudio": ("pyaudio", require_microphone),
         "Silero VAD": ("silero_vad", False),
         "Transformers": ("transformers", False),
         "OpenAI Whisper": ("whisper", "whisper" in required_modules),
@@ -171,6 +187,19 @@ def _package_results(backend):
             detail = "not installed (optional)"
         results.append(DiagnosticResult(label, status, detail))
     return results
+
+
+def _wav_result(wav_path, sample_rate):
+    try:
+        sample_count = len(load_wav_samples(wav_path, target_sample_rate=sample_rate))
+    except ValueError as exc:
+        return DiagnosticResult("WAV input", "FAIL", str(exc))
+    return DiagnosticResult(
+        "WAV input",
+        "PASS",
+        f"{Path(wav_path).name} converts to {sample_count} mono samples at "
+        f"{sample_rate} Hz ({sample_count / sample_rate:.2f} s)",
+    )
 
 
 def _microphone_result(sample_rate, chunk_size, input_device_index=None):
