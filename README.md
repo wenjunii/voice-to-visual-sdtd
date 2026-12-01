@@ -370,6 +370,14 @@ Replay accepts mono or multichannel PCM input at any valid sample rate. It conve
 
 Replay and benchmark recordings are validated before the transcription model initializes. Missing files, malformed headers, empty audio, truncated PCM data, and incomplete sample/channel frames produce a readable error and exit code `2`. If a recording is rejected, re-export the complete audio as an uncompressed 16-bit PCM WAV. Valid metadata chunks and their padding are ignored when decoding the audio.
 
+Use diagnostics to check the recording and replay setup before starting the pipeline.
+
+```powershell
+python transcriber.py --diagnose --replay .\sample.wav
+```
+
+Diagnostics report the sample count and duration after conversion to 16 kHz mono. PyAudio and microphone checks are required only for live capture. The OSC input port is checked when OSC controls are enabled. An invalid recording appears as a failed diagnostic and returns exit code `1`.
+
 `--replay` cannot be combined with `--benchmark` or `--input-device`. Benchmark mode calls the selected local model repeatedly to measure performance; replay mode processes the recording once through the complete streaming system.
 
 ### Online Retry Timing
@@ -545,6 +553,8 @@ python transcriber.py --backend whisper --benchmark .\sample.wav --benchmark-run
 ```
 
 The benchmark shares replay's validated PCM decoder and loads the recording once, before model initialization. It reuses those samples for one warm-up pass and all measured runs, then reports latency and real-time factor for each run. Invalid recordings exit with code `2` without loading a model. A real-time factor below `1.0` means transcription is faster than the recording duration.
+
+Add `--diagnose` to a benchmark command to validate the recording and local backend prerequisites before starting the benchmark. Prompt tokenizer and OSC port checks apply to live and replay sessions.
 
 ## Local-First Development
 

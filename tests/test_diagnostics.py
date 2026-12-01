@@ -1,17 +1,24 @@
 import sys
+import tempfile
 import types
 import unittest
+import wave
+from contextlib import ExitStack, redirect_stdout
 from dataclasses import replace
+from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from diagnostics import (
+    DiagnosticResult,
     _cuda_results,
     _microphone_result,
     _package_results,
     _prompt_budget_result,
 )
 from runtime_config import RuntimeConfig
+from transcriber import main
 
 
 class CudaDiagnosticTests(unittest.TestCase):
@@ -174,6 +181,110 @@ class PromptBudgetDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.status, "INFO")
         self.assertEqual(result.detail, "budgeting disabled")
         loader.assert_not_called()
+
+
+class StartupDiagnosticModeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.recording = Path(directory.name) / "fixture.wav"
+        with wave.open(str(self.recording), "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(b"\x00" * 2000 * 2 * 2)
+        self.config = RuntimeConfig(transcription_backend="google")
+
+        probes = ExitStack()
+        self.addCleanup(probes.close)
+        probes.enter_context(patch(
+            "diagnostics.importlib.util.find_spec",
+            side_effect=lambda name: None if name == "pyaudio" else object(),
+        ))
+        probes.enter_context(patch("diagnostics._cuda_results", return_value=[]))
+        self.microphone = probes.enter_context(patch(
+            "diagnostics._microphone_result",
+            return_value=DiagnosticResult("Microphone", "FAIL", "PyAudio unavailable"),
+        ))
+        self.osc = probes.enter_context(patch(
+            "diagnostics._udp_bind_result",
+            return_value=DiagnosticResult("OSC control port", "PASS", "available"),
+        ))
+        self.model = probes.enter_context(patch(
+            "diagnostics._model_cache_result",
+            return_value=DiagnosticResult("Whisper model cache", "PASS", "ready"),
+        ))
+        self.tokenizers = probes.enter_context(patch(
+            "diagnostics._prompt_budget_result",
+            return_value=DiagnosticResult("Prompt tokenizers", "PASS", "ready"),
+        ))
+        probes.enter_context(patch(
+            "diagnostics._env_ignore_result",
+            return_value=DiagnosticResult("Credential file", "PASS", "ignored"),
+        ))
+        self.pipeline = probes.enter_context(patch(
+            "transcriber.RealTimePipeline",
+            side_effect=AssertionError("Diagnostics must exit before pipeline startup"),
+        ))
+
+    def diagnose(self, *args):
+        output = StringIO()
+        with (
+            patch("transcriber.load_runtime_config", return_value=self.config),
+            redirect_stdout(output),
+        ):
+            code = main(["--diagnose", *args])
+        self.pipeline.assert_not_called()
+        return code, output.getvalue()
+
+    def test_replay_validates_and_converts_the_wav_without_a_microphone(self):
+        code, report = self.diagnose("--replay", str(self.recording))
+
+        self.assertEqual(code, 0, report)
+        self.assertIn("[PASS] WAV input", report)
+        self.assertIn("fixture.wav converts to 4000 mono samples at 16000 Hz (0.25 s)", report)
+        self.microphone.assert_not_called()
+        self.osc.assert_called_once_with(self.config.osc_control_ip, self.config.osc_control_port)
+        self.tokenizers.assert_called_once_with(self.config)
+        self.model.assert_not_called()
+
+    def test_invalid_recording_fails_the_wav_diagnostic(self):
+        self.recording.write_bytes(b"RIFF")
+        code, report = self.diagnose("--replay", str(self.recording))
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("[FAIL] WAV input", report)
+        self.assertIn("malformed or incomplete WAV structure", report)
+        self.microphone.assert_not_called()
+
+    def test_benchmark_checks_wav_and_model_with_live_probes_disabled(self):
+        self.config = replace(self.config, transcription_backend="faster_whisper")
+        code, report = self.diagnose("--benchmark", str(self.recording))
+
+        self.assertEqual(code, 0, report)
+        self.assertIn("[PASS] WAV input", report)
+        self.model.assert_called_once_with(self.config.whisper_model_size)
+        self.microphone.assert_not_called()
+        self.osc.assert_not_called()
+        self.tokenizers.assert_not_called()
+
+    def test_benchmark_diagnostic_rejects_an_online_backend(self):
+        code, report = self.diagnose("--benchmark", str(self.recording))
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("[FAIL] Benchmark backend", report)
+        self.assertIn("select --backend whisper or --backend faster_whisper", report)
+
+    def test_live_diagnostics_require_pyaudio_and_respect_disabled_controls(self):
+        self.config = replace(
+            self.config, audio_input_device_index=7, osc_control_enabled=False,
+        )
+        code, report = self.diagnose()
+
+        self.assertEqual(code, 1, report)
+        self.assertIn("[FAIL] PyAudio", report)
+        self.microphone.assert_called_once_with(16000, 1024, 7)
+        self.osc.assert_not_called()
 
 
 if __name__ == "__main__":

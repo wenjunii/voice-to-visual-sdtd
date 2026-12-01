@@ -154,7 +154,10 @@ def parse_args(args=None):
     parser.add_argument(
         "--diagnose",
         action="store_true",
-        help="Check the GPU, microphone, packages, OSC port, model cache, and credential hygiene."
+        help=(
+            "Check setup for the selected input and backend. Combine with "
+            "--replay or --benchmark to validate the WAV recording."
+        ),
     )
     parser.add_argument(
         "--check-config",
@@ -1934,6 +1937,8 @@ def main(argv=None):
             sample_rate=RATE,
             chunk_size=CHUNK,
             device=config.whisper_device or "cuda",
+            wav_path=args.replay or args.benchmark,
+            benchmark=bool(args.benchmark),
         )
 
     audio_source = None
