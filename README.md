@@ -492,6 +492,14 @@ The `scene_memory_reset` log records the number of discarded queued jobs. Late r
 
 For an OSC In DAT dedicated to the prompt and live transcript, turn **Active** on, use UDP port `7000`, and set **OSC Address Scope** on its **Connect** page to `/prompt /partial_text`. The address filter keeps periodic status messages from pushing text out of the receiver's history. If you filter the rows downstream, match the complete OSC address. A wildcard such as `*prompt*` can also select token counts and budget status.
 
+To check the text path before starting the microphone, run the OSC test.
+
+```powershell
+& .\scripts\start_transcriber.ps1 --test-osc
+```
+
+You can also run `python transcriber.py --test-osc` in the project environment. Look for `Voice-to-visual OSC test` at `/partial_text` in the OSC In DAT and in the downstream transcript. The command uses `OSC_IP` and `OSC_PORT`, requires no transcription model or credentials, and leaves the image prompt alone. Exit code `0` confirms the local UDP send. Check the DAT to confirm receipt. Invalid settings return `2`, and a local send failure returns `1`.
+
 | Address | Value |
 | :--- | :--- |
 | `/prompt` | Complete SDXL prompt |

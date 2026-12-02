@@ -1,9 +1,10 @@
 import os
 import argparse
 import numpy as np
+import sys
 import threading
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, closing, suppress
 
 if os.name == "nt":
     import msvcrt
@@ -51,6 +52,7 @@ from runtime_config import (
     format_config_error,
     format_config_report,
     load_env_file,
+    load_osc_destination,
 )
 from runtime_logging import RuntimeLogSession
 from runtime_scheduler import RealtimeJobScheduler
@@ -145,6 +147,11 @@ def parse_args(args=None):
         metavar="WAV_PATH",
         help="Replay a PCM WAV file through the live segmentation, transcription, prompt, logging, and OSC pipeline."
     )
+    runtime_mode.add_argument(
+        "--test-osc",
+        action="store_true",
+        help="Send one sample transcript to the OSC receiver without starting transcription.",
+    )
     parser.add_argument(
         "--benchmark-runs",
         type=int,
@@ -167,6 +174,10 @@ def parse_args(args=None):
     parsed = parser.parse_args(args)
     if parsed.replay and parsed.input_device is not None:
         parser.error("--input-device cannot be used with --replay")
+    if parsed.test_osc and (
+        parsed.check_config or parsed.diagnose or parsed.list_audio_devices
+    ):
+        parser.error("--test-osc is a standalone check")
     return parsed
 
 
@@ -1916,8 +1927,40 @@ class RealTimePipeline:
                     self.log_session.close()
 
 
+def send_osc_test():
+    try:
+        host, port = load_osc_destination()
+    except ConfigError as exc:
+        print(format_config_error(exc), file=sys.stderr)
+        return 2
+    except (OSError, UnicodeError) as exc:
+        print(f"Could not read the OSC configuration: {exc}", file=sys.stderr)
+        return 2
+
+    text = "Voice-to-visual OSC test"
+    try:
+        publisher = OscOutputPublisher(host, port)
+    except (OSError, ValueError) as exc:
+        print(f"Could not open OSC output to {host}:{port}: {exc}", file=sys.stderr)
+        return 1
+    with closing(publisher):
+        if not publisher.send("/partial_text", text):
+            print(
+                f"Could not send OSC text to {host}:{port}. Check OSC_IP and OSC_PORT.",
+                file=sys.stderr,
+            )
+            return 1
+
+    print(f'Sent /partial_text "{text}" to {host}:{port}.')
+    print("Look for the sample in the TouchDesigner OSC In DAT to confirm receipt.")
+    return 0
+
+
 def main(argv=None):
     args = parse_args(argv)
+    if args.test_osc:
+        return send_osc_test()
+
     try:
         config = load_runtime_config(args)
     except ConfigError as exc:
