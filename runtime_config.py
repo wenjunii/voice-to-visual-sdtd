@@ -798,6 +798,22 @@ def load_env_file(path=".env", environ=None):
             )
 
 
+def load_osc_destination():
+    """Load the OSC output address without requiring a configured backend."""
+    environ = os.environ.copy()
+    load_env_file(environ=environ)
+    reader = _EnvironmentReader(environ)
+    defaults = RuntimeConfig()
+    host = reader.value("OSC_IP", defaults.osc_ip)
+    port = reader.value("OSC_PORT", defaults.osc_port)
+    if not host:
+        reader.errors.append("OSC_IP must not be empty")
+    RuntimeConfig._validate_port(reader.errors, "OSC_PORT", port)
+    if reader.errors:
+        raise ConfigError(reader.errors)
+    return host, port
+
+
 def format_config_report(config):
     width = max(len(name) for name, _value in config.redacted_items())
     lines = [
