@@ -93,6 +93,8 @@ Set a persistent startup profile with `DEFAULT_GENDER`, `DEFAULT_AGE`, `DEFAULT_
 
 2.  **Install the dependency profile for your transcription backend**:
 
+    For a fresh Windows setup, `py -3.11 -m venv venv` creates a project environment. Substitute `& .\venv\Scripts\python.exe` for `python` in the PowerShell install commands below to put the dependencies in that environment.
+
     The existing command remains the recommended local NVIDIA setup and now delegates to the faster-whisper profile:
 
     ```bash
@@ -290,6 +292,23 @@ Set a persistent startup profile with `DEFAULT_GENDER`, `DEFAULT_AGE`, `DEFAULT_
 
 ## Usage
 
+On Windows, use the PowerShell launcher from the project directory.
+
+```powershell
+& .\scripts\start_transcriber.ps1 --check-config
+& .\scripts\start_transcriber.ps1
+```
+
+The launcher uses the existing `venv` or `.venv` (in that order), streams output immediately, and returns the bridge's exit code. It uses the project directory for `.env` and relative paths, including when you call the launcher by absolute path. Pass options such as `--diagnose`, `--list-audio-devices`, or `--replay` to it as you would to `transcriber.py`.
+
+You can also run the interpreter directly from the project directory.
+
+```powershell
+& .\venv\Scripts\python.exe -u .\transcriber.py
+```
+
+The script path ends in `.py`. A trailing `\` makes Python reject the path. Use your project interpreter for the setup checks below.
+
 1.  **Validate configuration after editing `.env`**:
     ```powershell
     python transcriber.py --check-config
@@ -471,6 +490,8 @@ The `scene_memory_reset` log records the number of discarded queued jobs. Late r
 
 ### OSC Output to TouchDesigner
 
+For an OSC In DAT dedicated to the prompt and live transcript, turn **Active** on, use UDP port `7000`, and set **OSC Address Scope** on its **Connect** page to `/prompt /partial_text`. The address filter keeps periodic status messages from pushing text out of the receiver's history. If you filter the rows downstream, match the complete OSC address. A wildcard such as `*prompt*` can also select token counts and budget status.
+
 | Address | Value |
 | :--- | :--- |
 | `/prompt` | Complete SDXL prompt |
@@ -507,6 +528,8 @@ Status is captured as one immutable runtime snapshot before serialization. Exist
 ### OSC Input from TouchDesigner
 
 Send these messages to `127.0.0.1:7001`. Text values accept the names below or the equivalent keyboard key.
+
+If the `.toe` already has its own receiver on `7001`, set `OSC_CONTROL_PORT` in `.env` to a free port and send these commands to that port. The bridge sends text to TouchDesigner on `OSC_PORT` (`7000` by default).
 
 | Address | Accepted values |
 | :--- | :--- |
