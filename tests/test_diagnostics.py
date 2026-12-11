@@ -1,3 +1,4 @@
+import socket
 import sys
 import tempfile
 import types
@@ -10,12 +11,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from pythonosc.dispatcher import Dispatcher
+from pythonosc.osc_server import ThreadingOSCUDPServer
+
 from diagnostics import (
     DiagnosticResult,
     _cuda_results,
     _microphone_result,
     _package_results,
     _prompt_budget_result,
+    _udp_bind_result,
 )
 from runtime_config import RuntimeConfig
 from transcriber import main
@@ -183,6 +188,40 @@ class PromptBudgetDiagnosticTests(unittest.TestCase):
         loader.assert_not_called()
 
 
+class OscDiagnosticTests(unittest.TestCase):
+    def test_busy_control_port_warns_with_the_port_and_a_fix(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(("127.0.0.1", 0))
+            host, port = receiver.getsockname()
+            result = _udp_bind_result(host, port)
+
+            self.assertEqual(result.status, "WARN")
+            self.assertIn(f"{host}:{port} unavailable", result.detail)
+            self.assertIn("set OSC_CONTROL_PORT to a free port", result.detail)
+            self.assertEqual(receiver.getsockname(), (host, port))
+
+    def test_available_control_probe_closes_its_socket(self):
+        receiver = ThreadingOSCUDPServer(("127.0.0.1", 0), Dispatcher())
+        self.addCleanup(receiver.server_close)
+        with patch("diagnostics.open_osc_control_receiver", return_value=receiver):
+            result = _udp_bind_result(*receiver.server_address)
+
+        self.assertEqual(result.status, "PASS")
+        self.assertEqual(receiver.socket.fileno(), -1)
+
+    def test_probe_supports_ipv6_when_the_installed_server_does(self):
+        try:
+            with ThreadingOSCUDPServer(("::1", 0), Dispatcher()):
+                pass
+        except OSError:
+            self.skipTest("IPv6 loopback is unavailable for the installed OSC server")
+
+        result = _udp_bind_result("::1", 0)
+
+        self.assertEqual(result.status, "PASS", result.detail)
+        self.assertIn("[::1]:0 available", result.detail)
+
+
 class StartupDiagnosticModeTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -238,11 +277,14 @@ class StartupDiagnosticModeTests(unittest.TestCase):
         return code, output.getvalue()
 
     def test_replay_validates_and_converts_the_wav_without_a_microphone(self):
+        self.config = replace(self.config, osc_ip="127.0.0.2", osc_port=7777)
         code, report = self.diagnose("--replay", str(self.recording))
 
         self.assertEqual(code, 0, report)
         self.assertIn("[PASS] WAV input", report)
         self.assertIn("fixture.wav converts to 4000 mono samples at 16000 Hz (0.25 s)", report)
+        self.assertIn("[INFO] OSC output", report)
+        self.assertIn("127.0.0.2:7777 (TouchDesigner OSC In DAT; receipt not tested)", report)
         self.microphone.assert_not_called()
         self.osc.assert_called_once_with(self.config.osc_control_ip, self.config.osc_control_port)
         self.tokenizers.assert_called_once_with(self.config)
@@ -263,6 +305,7 @@ class StartupDiagnosticModeTests(unittest.TestCase):
 
         self.assertEqual(code, 0, report)
         self.assertIn("[PASS] WAV input", report)
+        self.assertNotIn("OSC output", report)
         self.model.assert_called_once_with(self.config.whisper_model_size)
         self.microphone.assert_not_called()
         self.osc.assert_not_called()
@@ -283,6 +326,8 @@ class StartupDiagnosticModeTests(unittest.TestCase):
 
         self.assertEqual(code, 1, report)
         self.assertIn("[FAIL] PyAudio", report)
+        self.assertIn("[INFO] OSC output", report)
+        self.assertRegex(report, r"\[INFO\] OSC control port +disabled")
         self.microphone.assert_called_once_with(16000, 1024, 7)
         self.osc.assert_not_called()
 
