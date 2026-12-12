@@ -87,7 +87,8 @@ class PyAudioSource:
                 input_device_index=device.index,
                 frames_per_buffer=self.chunk_samples,
             )
-        except Exception:
+        except BaseException:
+            # An interrupt during open precedes the handoff to close().
             try:
                 audio_interface.terminate()
             except Exception:
@@ -100,9 +101,19 @@ class PyAudioSource:
         self.name = device.name
         return self
 
-    def read(self):
+    def read(self, *, deadline=None):
         if self._stream is None:
             raise RuntimeError("The microphone source is not open")
+        # Only the standalone level check sets a deadline. Wait for a complete
+        # buffer before reading so a stalled input doesn't block that check.
+        if deadline is not None:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out waiting for microphone samples")
+                if self._stream.get_read_available() >= self.chunk_samples:
+                    break
+                time.sleep(min(0.01, remaining))
         data = self._stream.read(
             self.chunk_samples,
             exception_on_overflow=False,
