@@ -320,12 +320,12 @@ The script path ends in `.py`. A trailing `\` makes Python reject the path. Use 
     ```
     Diagnostics start from the same validated configuration, display the exact dependency-profile install command, and report only whether credentials are configured; they never print credential values.
 3.  **Open TouchDesigner**: Load your StreamDiffusionTD project and ensure the OSC In DAT is listening on **Port 7000**.
-4.  **Choose a microphone when needed**: The system default is used automatically. On a multi-device installation, list available inputs and select one for the current run:
+4.  **Choose and test a microphone**: Use the system default or [check the signal](#microphone-level-check) on a specific input before starting transcription:
     ```powershell
     python transcriber.py --list-audio-devices
-    python transcriber.py --input-device 2
+    python transcriber.py --test-mic --input-device 2
     ```
-    To keep the selection across runs, set `AUDIO_INPUT_DEVICE_INDEX=2` in `.env`. Diagnostics use the same selected device.
+    Replace `2` with an index from the list. Start the bridge with `python transcriber.py --input-device 2` for one run, or set `AUDIO_INPUT_DEVICE_INDEX=2` in `.env` to keep the selection.
 5.  **Start the Pipeline with your `.env` default**:
     ```bash
     python transcriber.py
@@ -355,6 +355,22 @@ The script path ends in `.py`. A trailing `\` makes Python reject the path. Use 
     python transcriber.py
     ```
 6.  **Speak & Control**: The system will automatically capture your speech. Use the keys above or the OSC controls below to change the visuals as you talk.
+
+### Microphone Level Check
+
+If no text appears in TouchDesigner, check the microphone and OSC output separately. `--diagnose` checks that the selected input opens. To see whether that input is picking up sound, run this command and speak for five seconds:
+
+```powershell
+& .\scripts\start_transcriber.ps1 --test-mic
+```
+
+The check uses the same 16 kHz mono input as the live bridge. It prints the device name, peak level in dBFS, and how many audio blocks exceeded `VAD_ENERGY_THRESHOLD` each second. Watch for the level to rise when you speak. The check does not save or send audio, load a model, or start OSC. Both `--test-mic` and `--list-audio-devices` work without backend credentials.
+
+- **No signal:** All samples were zero. Check mute, then try another input with `--input-device INDEX`.
+- **No blocks above threshold:** If you were speaking, move closer or raise the input level. This comparison uses the energy detector, not Silero or speech recognition.
+- **Full scale:** The input may be clipping. Lower the microphone gain and try again.
+
+Exit codes are `0` for nonzero input (including level warnings), `1` for silence or capture failure, `2` for invalid settings, and `130` for cancellation with Ctrl+C. Once you see a signal, run [`--test-osc`](#osc-output-to-touchdesigner) to check text delivery to the OSC In DAT.
 
 ### Optional LLM Prompt Refinement
 
@@ -570,7 +586,7 @@ At startup and after a scene reset, empty `/partial_text` and `/scene_context` v
 - `backend_errors.py` owns retry timing, finite/non-negative delay validation, and `Retry-After` parsing.
 - `osc_output.py` owns the immutable runtime-status protocol, thread-safe UDP delivery, latest-prompt retry backoff and invalidation, outage/recovery logging, and in-memory test publisher.
 - `osc_control.py` owns the TouchDesigner control server and control aliases.
-- `diagnostics.py` owns the read-only startup health checks.
+- `diagnostics.py` owns startup health checks and the standalone microphone level check.
 - `transcript_filter.py` conservatively removes known standalone Whisper hallucinations.
 - `streaming_core.py` and `prompt_engine.py` own testable speech segmentation, transcript stability, scene memory, and prompt budgeting.
 

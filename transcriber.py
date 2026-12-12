@@ -52,6 +52,7 @@ from runtime_config import (
     format_config_error,
     format_config_report,
     load_env_file,
+    load_microphone_settings,
     load_osc_destination,
 )
 from runtime_logging import RuntimeLogSession
@@ -134,7 +135,7 @@ def parse_args(args=None):
     parser.add_argument(
         "--list-audio-devices",
         action="store_true",
-        help="List input-capable audio devices and exit."
+        help="List microphone indices without loading the transcription configuration.",
     )
     runtime_mode = parser.add_mutually_exclusive_group()
     runtime_mode.add_argument(
@@ -151,6 +152,14 @@ def parse_args(args=None):
         "--test-osc",
         action="store_true",
         help="Send one sample transcript to the OSC receiver without starting transcription.",
+    )
+    runtime_mode.add_argument(
+        "--test-mic",
+        action="store_true",
+        help=(
+            "Check microphone levels for five seconds without saving or sending audio. "
+            "Use --input-device INDEX to test a specific microphone."
+        ),
     )
     parser.add_argument(
         "--benchmark-runs",
@@ -174,10 +183,11 @@ def parse_args(args=None):
     parsed = parser.parse_args(args)
     if parsed.replay and parsed.input_device is not None:
         parser.error("--input-device cannot be used with --replay")
-    if parsed.test_osc and (
+    if (parsed.test_osc or parsed.test_mic) and (
         parsed.check_config or parsed.diagnose or parsed.list_audio_devices
     ):
-        parser.error("--test-osc is a standalone check")
+        option = "--test-mic" if parsed.test_mic else "--test-osc"
+        parser.error(f"{option} is a standalone check")
     return parsed
 
 
@@ -1960,6 +1970,20 @@ def main(argv=None):
     args = parse_args(argv)
     if args.test_osc:
         return send_osc_test()
+    if args.test_mic:
+        from diagnostics import run_microphone_test
+
+        try:
+            index, threshold = load_microphone_settings(args.input_device)
+        except ConfigError as exc:
+            print(format_config_error(exc), file=sys.stderr)
+            return 2
+        except (OSError, UnicodeError) as exc:
+            print(f"Could not read the microphone configuration: {exc}", file=sys.stderr)
+            return 2
+        return run_microphone_test(RATE, CHUNK, index, threshold)
+    if args.list_audio_devices and not args.check_config:
+        return print_audio_input_devices()
 
     try:
         config = load_runtime_config(args)
@@ -1970,9 +1994,6 @@ def main(argv=None):
     if args.check_config:
         print(format_config_report(config))
         return 0
-
-    if args.list_audio_devices:
-        return print_audio_input_devices()
 
     if args.diagnose:
         return run_diagnostics(

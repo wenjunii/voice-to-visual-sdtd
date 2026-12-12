@@ -1,14 +1,19 @@
 import importlib.util
+import math
 import os
 import socket
 import subprocess
 import sys
+import time
+from contextlib import closing
 from dataclasses import dataclass
 from importlib import metadata
 from pathlib import Path
 
-from audio_runtime import get_audio_input_device
-from audio_sources import load_wav_samples
+import numpy as np
+
+from audio_runtime import EnergyVoiceActivityDetector
+from audio_sources import PyAudioSource, load_wav_samples
 from dependency_profiles import install_command_for_backend
 from transcription_backends import required_modules_for_backend
 
@@ -203,33 +208,83 @@ def _wav_result(wav_path, sample_rate):
 
 
 def _microphone_result(sample_rate, chunk_size, input_device_index=None):
-    audio = None
-    stream = None
     try:
-        import pyaudio
-
-        audio = pyaudio.PyAudio()
-        device = get_audio_input_device(audio, input_device_index)
-        stream = audio.open(
-            format=pyaudio.paInt16,
-            channels=1,
-            rate=sample_rate,
-            input=True,
-            input_device_index=device.index,
-            frames_per_buffer=chunk_size,
+        source = PyAudioSource(
+            device_index=input_device_index, sample_rate=sample_rate, chunk_samples=chunk_size,
         )
-        return DiagnosticResult(
-            "Microphone",
-            "PASS",
-            f"[{device.index}] {device.name}",
-        )
+        with closing(source):
+            source.open()
+            return DiagnosticResult(
+                "Microphone", "PASS", f"[{source.device_index}] {source.name}",
+            )
     except Exception as exc:
         return DiagnosticResult("Microphone", "FAIL", str(exc))
-    finally:
-        if stream is not None:
-            stream.close()
-        if audio is not None:
-            audio.terminate()
+
+
+def run_microphone_test(sample_rate, chunk_size, input_device_index, energy_threshold):
+    """Measure a short, local signal sample without starting the pipeline."""
+    try:
+        source = PyAudioSource(
+            device_index=input_device_index, sample_rate=sample_rate, chunk_samples=chunk_size,
+        )
+        with closing(source):
+            source.open()
+            print(f"Microphone [{source.device_index}] {source.name} ({sample_rate} Hz, mono)")
+            return _report_microphone_levels(source, energy_threshold, seconds=5)
+    except KeyboardInterrupt:
+        print("Microphone test cancelled.")
+        return 130
+    except Exception as exc:
+        print(f"Microphone test failed: {exc}", file=sys.stderr)
+        print("Run --list-audio-devices to check the available inputs.", file=sys.stderr)
+        return 1
+
+
+def _report_microphone_levels(source, energy_threshold, *, seconds):
+    print(f"Speak for {seconds} seconds. Audio is not saved or sent.")
+    print(f"Energy reference: VAD_ENERGY_THRESHOLD={energy_threshold:g}", flush=True)
+    detector = EnergyVoiceActivityDetector(energy_threshold)
+    # Allow three extra seconds for input latency across the entire check.
+    deadline = time.monotonic() + seconds + 3
+    frames = overall_peak = active_blocks = 0
+    clipped = False
+    for second in range(1, seconds + 1):
+        peak = blocks = active = 0
+        # Keep the runtime's full buffers, even across second boundaries.
+        while frames < second * source.sample_rate:
+            data = source.read(deadline=deadline)
+            if len(data) != source.chunk_samples * 2:
+                raise OSError("microphone returned an incomplete PCM buffer")
+            samples = np.frombuffer(data, dtype=np.int16)
+            frames += samples.size
+            blocks += 1
+            active += detector.is_speech(samples)
+            low, high = int(samples.min()), int(samples.max())
+            peak = max(peak, -low, high)
+            if low == -32768 or high == 32767:
+                clipped = True
+        overall_peak = max(overall_peak, peak)
+        active_blocks += active
+        level = f"{20 * math.log10(peak / 32768):.1f} dBFS" if peak else "silence"
+        print(
+            f"  {second}/{seconds}  Peak: {level:>11}  "
+            f"{active}/{blocks} blocks above threshold",
+            flush=True,
+        )
+
+    if not overall_peak:
+        print(
+            "No signal. Check mute or select another microphone with --input-device.",
+            file=sys.stderr,
+        )
+        return 1
+    if clipped:
+        print("[WARN] Input reached full scale. Lower the microphone gain to avoid clipping.")
+    if not active_blocks:
+        print("[WARN] No blocks exceeded the energy threshold. Speak closer or check the input level.")
+    elif not clipped:
+        print("[PASS] Microphone signal crossed the energy threshold.")
+    return 0
 
 
 def _udp_bind_result(ip, port):

@@ -80,7 +80,7 @@ class MicrophoneDiagnosticTests(unittest.TestCase):
 
         with (
             patch.dict(sys.modules, {"pyaudio": pyaudio_module}),
-            patch("diagnostics.get_audio_input_device", return_value=device) as resolve,
+            patch("audio_sources.get_audio_input_device", return_value=device) as resolve,
         ):
             result = _microphone_result(16000, 1024, input_device_index=7)
 
@@ -88,6 +88,8 @@ class MicrophoneDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.detail, "[7] Installation Microphone")
         resolve.assert_called_once_with(audio_interface, 7)
         self.assertEqual(audio_interface.open.call_args.kwargs["input_device_index"], 7)
+        stream.read.assert_not_called()
+        stream.stop_stream.assert_called_once()
         stream.close.assert_called_once()
         audio_interface.terminate.assert_called_once()
 

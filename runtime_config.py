@@ -798,6 +798,22 @@ def load_env_file(path=".env", environ=None):
             )
 
 
+def load_microphone_settings(input_device_override=None):
+    """Read only the input and energy settings used by the local level check."""
+    environ = os.environ.copy()
+    load_env_file(environ=environ)
+    if input_device_override is not None:
+        environ["AUDIO_INPUT_DEVICE_INDEX"] = input_device_override
+    reader = _EnvironmentReader(environ)
+    defaults = RuntimeConfig()
+    index = reader.value("AUDIO_INPUT_DEVICE_INDEX", defaults.audio_input_device_index)
+    threshold = reader.value("VAD_ENERGY_THRESHOLD", defaults.vad_energy_threshold)
+    RuntimeConfig._require_positive(reader.errors, {"VAD_ENERGY_THRESHOLD": threshold})
+    if reader.errors:
+        raise ConfigError(reader.errors)
+    return index, threshold
+
+
 def load_osc_destination():
     """Load the OSC output address without requiring a configured backend."""
     environ = os.environ.copy()
