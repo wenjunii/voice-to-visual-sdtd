@@ -1,6 +1,5 @@
 import importlib.util
 import os
-import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -10,6 +9,11 @@ from pathlib import Path
 from audio_runtime import get_audio_input_device
 from audio_sources import load_wav_samples
 from dependency_profiles import install_command_for_backend
+from osc_control import (
+    format_osc_endpoint,
+    open_osc_control_receiver,
+    osc_control_bind_hint,
+)
 from transcription_backends import required_modules_for_backend
 
 
@@ -61,10 +65,15 @@ def run_diagnostics(
         )
     else:
         results.append(_wav_result(wav_path, sample_rate))
-    if config.osc_control_enabled and not benchmark:
-        results.append(
-            _udp_bind_result(config.osc_control_ip, config.osc_control_port)
-        )
+    if not benchmark:
+        target = format_osc_endpoint(config.osc_ip, config.osc_port)
+        results.append(DiagnosticResult(
+            "OSC output", "INFO", f"{target} (TouchDesigner OSC In DAT; receipt not tested)",
+        ))
+        if config.osc_control_enabled:
+            results.append(_udp_bind_result(config.osc_control_ip, config.osc_control_port))
+        else:
+            results.append(DiagnosticResult("OSC control port", "INFO", "disabled"))
     if local_backend:
         results.append(_model_cache_result(config.whisper_model_size))
     if not benchmark:
@@ -233,14 +242,14 @@ def _microphone_result(sample_rate, chunk_size, input_device_index=None):
 
 
 def _udp_bind_result(ip, port):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    endpoint = format_osc_endpoint(ip, port)
     try:
-        sock.bind((ip, port))
-        return DiagnosticResult("OSC control port", "PASS", f"{ip}:{port} available")
+        with open_osc_control_receiver(ip, port):
+            return DiagnosticResult("OSC control port", "PASS", f"{endpoint} available")
     except OSError as exc:
-        return DiagnosticResult("OSC control port", "WARN", f"{ip}:{port} unavailable ({exc})")
-    finally:
-        sock.close()
+        return DiagnosticResult(
+            "OSC control port", "WARN", f"{endpoint} unavailable ({exc}). {osc_control_bind_hint(exc)}",
+        )
 
 
 def _model_cache_result(model_size):

@@ -1,11 +1,17 @@
+import socket
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, patch
 
+from pythonosc.osc_message import OscMessage
+
 from osc_control import OscControlServer
-from tests.test_transcriber_controls import make_pipeline
+from runtime_config import RuntimeConfig
+from runtime_logging import RuntimeLogSession
+from tests.test_transcriber_controls import make_backend_adapter, make_pipeline
+from transcriber import RealTimePipeline
 
 
 class OscStartupLifecycleTests(unittest.TestCase):
@@ -144,6 +150,50 @@ class OscStartupLifecycleTests(unittest.TestCase):
         pipeline.close()
         failed.stop.assert_not_called()
         working.stop.assert_called_once_with()
+
+    def test_busy_control_port_is_reported_and_outbound_text_still_arrives(self):
+        host = "127.0.0.1"
+        console = StringIO()
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as occupied,
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver,
+            redirect_stdout(StringIO()),
+        ):
+            occupied.bind((host, 0))
+            receiver.bind((host, 0))
+            receiver.settimeout(3.0)
+            control_port = occupied.getsockname()[1]
+            output_port = receiver.getsockname()[1]
+            config = RuntimeConfig(osc_port=output_port, osc_control_port=control_port)
+            with closing(RuntimeLogSession(config, stream=console)) as log_session:
+                pipeline = RealTimePipeline(
+                    config=config,
+                    enable_vad=False,
+                    enable_prompt_budget=False,
+                    backend_adapter=make_backend_adapter(),
+                    log_session=log_session,
+                )
+                self.addCleanup(pipeline.close)
+
+                def send_sample_and_stop():
+                    self.assertIsNone(pipeline.osc_control_server)
+                    self.assertTrue(pipeline.send_osc_message("/partial_text", "sample"))
+                    pipeline.request_shutdown()
+
+                with (
+                    patch.object(pipeline, "start_worker_threads", side_effect=send_sample_and_stop),
+                    patch.object(pipeline, "send_runtime_status"),
+                ):
+                    pipeline.start()
+
+                message = OscMessage(receiver.recv(1024))
+
+        self.assertEqual(pipeline.exit_code, 0)
+        self.assertEqual(message.address, "/partial_text")
+        self.assertEqual(message.params, ["sample"])
+        self.assertIn(f"OSC output to TouchDesigner: {host}:{output_port}", console.getvalue())
+        self.assertIn(f"OSC control server could not bind to {host}:{control_port}", console.getvalue())
+        self.assertIn("set OSC_CONTROL_PORT to a free port", console.getvalue())
 
     def test_start_failure_releases_registration_lock_for_concurrent_close(self):
         for failure in (OSError("bind failed"), RuntimeError("start failed"), KeyboardInterrupt()):

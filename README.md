@@ -490,7 +490,7 @@ The `scene_memory_reset` log records the number of discarded queued jobs. Late r
 
 ### OSC Output to TouchDesigner
 
-For an OSC In DAT dedicated to the prompt and live transcript, turn **Active** on, use UDP port `7000`, and set **OSC Address Scope** on its **Connect** page to `/prompt /partial_text`. The address filter keeps periodic status messages from pushing text out of the receiver's history. If you filter the rows downstream, match the complete OSC address. A wildcard such as `*prompt*` can also select token counts and budget status.
+The startup log's `OSC output to TouchDesigner` line shows where the bridge sends prompts and transcripts. For a dedicated OSC In DAT, turn **Active** on, match the output port (`OSC_PORT`, default `7000`), and set **OSC Address Scope** on its **Connect** page to `/prompt /partial_text`. This keeps periodic status messages from pushing text out of the receiver's history. If you filter the rows downstream, match the complete OSC address. A wildcard such as `*prompt*` can also select token counts and budget status.
 
 To check the text path before starting the microphone, run the OSC test.
 
@@ -535,9 +535,9 @@ Status is captured as one immutable runtime snapshot before serialization. Exist
 
 ### OSC Input from TouchDesigner
 
-Send these messages to `127.0.0.1:7001`. Text values accept the names below or the equivalent keyboard key.
+Send these messages from TouchDesigner to the bridge's `OSC control server listening` address (`127.0.0.1:7001` by default). Text values accept the names below or the equivalent keyboard key.
 
-If the `.toe` already has its own receiver on `7001`, set `OSC_CONTROL_PORT` in `.env` to a free port and send these commands to that port. The bridge sends text to TouchDesigner on `OSC_PORT` (`7000` by default).
+`--diagnose` lists the output destination and checks whether the separate control port can bind. It does not test output receipt. If another transcriber or a `.toe` receiver already uses the control port, close that listener or choose a free `OSC_CONTROL_PORT` in `.env` and update the TouchDesigner sender. The bridge can still send text and prompts when the control port is unavailable. Keep the OSC In DAT on `OSC_PORT` and use `--test-osc` to check that path.
 
 | Address | Accepted values |
 | :--- | :--- |

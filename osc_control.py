@@ -1,3 +1,4 @@
+import errno
 import threading
 from functools import partial
 
@@ -73,6 +74,23 @@ CONTROL_ALIASES = {
 }
 
 
+def format_osc_endpoint(host, port):
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def open_osc_control_receiver(ip, port, dispatcher=None):
+    """Bind the same receiver for runtime and diagnostics, without serving yet."""
+    if dispatcher is None:
+        dispatcher = Dispatcher()
+    return ThreadingOSCUDPServer((ip, port), dispatcher)
+
+
+def osc_control_bind_hint(error):
+    if error.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)):
+        return "Close the app using this port or set OSC_CONTROL_PORT to a free port."
+    return "Check OSC_CONTROL_IP and OSC_CONTROL_PORT."
+
+
 def normalize_control_value(control_name, value):
     if control_name in {"reset_scene", "request_status", "request_scene"}:
         return True
@@ -100,7 +118,7 @@ class OscControlServer:
         dispatcher = Dispatcher()
         for address, control_name in CONTROL_ADDRESSES.items():
             dispatcher.map(address, partial(self._handle, control_name))
-        server = ThreadingOSCUDPServer((self.ip, self.port), dispatcher)
+        server = open_osc_control_receiver(self.ip, self.port, dispatcher)
         thread = None
         try:
             thread = threading.Thread(

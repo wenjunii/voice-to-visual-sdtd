@@ -29,7 +29,7 @@ from backend_errors import (
     normalize_retry_delay,
 )
 from diagnostics import run_diagnostics
-from osc_control import OscControlServer
+from osc_control import OscControlServer, format_osc_endpoint, osc_control_bind_hint
 from osc_output import (
     NullOutputPublisher,
     OscOutputPublisher,
@@ -1701,19 +1701,25 @@ class RealTimePipeline:
             try:
                 address = server.start()
             except OSError as exc:
+                error = self.clean_audio_error(exc)
                 self.osc_logger.error(
-                    "OSC control server could not bind",
+                    "OSC control server could not bind to %s (%s). %s "
+                    "Text and prompt output can continue.",
+                    format_osc_endpoint(self.config.osc_control_ip, self.config.osc_control_port),
+                    error,
+                    osc_control_bind_hint(exc),
                     extra={
                         "event": "osc_control_bind_error",
                         "ip": self.config.osc_control_ip,
                         "port": self.config.osc_control_port,
-                        "error": self.clean_audio_error(exc),
+                        "error": error,
                     },
                 )
                 return
             self.osc_control_server = server
             self.osc_logger.info(
-                "OSC control server listening",
+                "OSC control server listening at %s for TouchDesigner controls",
+                format_osc_endpoint(*address[:2]),
                 extra={
                     "event": "osc_control_listening",
                     "ip": address[0],
@@ -1810,6 +1816,13 @@ class RealTimePipeline:
             raise RuntimeError("Runtime has already started or stopped")
 
         try:
+            if isinstance(self.output_publisher, OscOutputPublisher):
+                ip, port = self.output_publisher.ip, self.output_publisher.port
+                self.osc_logger.info(
+                    "OSC output to TouchDesigner: %s (OSC In DAT)",
+                    format_osc_endpoint(ip, port),
+                    extra={"event": "osc_output_target", "ip": ip, "port": port},
+                )
             self.start_osc_control_server()
             if not self.is_running:
                 return
@@ -1837,12 +1850,6 @@ class RealTimePipeline:
             print("  [VISUAL] 'd' -> Asian American | 'b' -> Black and Brown people | 'x' -> Asian + Black and Brown")
             print("  [PROMPT] 'f' -> Human figure focus | 'g' -> General scene")
             print("  [LANG]   'e' -> English | 'c' -> Chinese | 's' -> Spanish | 'a' -> Auto")
-            if self.osc_control_server is not None:
-                print(
-                    f"  [OSC IN] {self.config.osc_control_ip}:"
-                    f"{self.config.osc_control_port} "
-                    "for TouchDesigner controls"
-                )
             if self.backend == "groq":
                 print("  [ONLINE] Groq translates detected speech to English automatically")
             if self.backend == "google":
@@ -1938,20 +1945,21 @@ def send_osc_test():
         return 2
 
     text = "Voice-to-visual OSC test"
+    endpoint = format_osc_endpoint(host, port)
     try:
         publisher = OscOutputPublisher(host, port)
     except (OSError, ValueError) as exc:
-        print(f"Could not open OSC output to {host}:{port}: {exc}", file=sys.stderr)
+        print(f"Could not open OSC output to {endpoint}: {exc}", file=sys.stderr)
         return 1
     with closing(publisher):
         if not publisher.send("/partial_text", text):
             print(
-                f"Could not send OSC text to {host}:{port}. Check OSC_IP and OSC_PORT.",
+                f"Could not send OSC text to {endpoint}. Check OSC_IP and OSC_PORT.",
                 file=sys.stderr,
             )
             return 1
 
-    print(f'Sent /partial_text "{text}" to {host}:{port}.')
+    print(f'Sent /partial_text "{text}" to {endpoint}.')
     print("Look for the sample in the TouchDesigner OSC In DAT to confirm receipt.")
     return 0
 
