@@ -645,6 +645,19 @@ git bundle verify ..\voice-to-visual-backup.bundle
 
 Copy the bundle to a separate drive or backup location for protection against device loss. A bundle does not include uncommitted changes, untracked files, or ignored files such as `.env`; back up any needed local configuration separately and securely.
 
+### Optional Codex Setup
+
+For development with GPT-6.3 Astra and Extra High reasoning, run the following from a fresh checkout. This preset is for the coding assistant only. It does not change transcription, prompt refinement, or TouchDesigner, and the bridge works without Codex.
+
+```powershell
+python scripts/setup_codex.py --show
+python scripts/setup_codex.py
+```
+
+`--show` prints the two suggested settings without making changes. The second command creates a Git-ignored `.codex/config.toml` in this checkout. If that file already exists, the script leaves it untouched. To adopt the preset manually, update the two top-level keys shown by `--show` in your existing file.
+
+The script does not install Codex, change global settings, or grant project trust. [Codex loads project defaults only for trusted projects](https://learn.chatgpt.com/docs/config-file/config-basic). Use a model and reasoning level available to your account.
+
 ### Temporary Test Files and Cleanup
 
 Both validation entry points disable Python bytecode writes before test discovery. The checker also passes that setting to Python subprocesses started by tests, so successful and failed runs avoid leaving new `__pycache__` directories or `.pyc` files. Existing caches and runtime files are preserved. Tests that need scratch files use temporary directories and clean them up after the test.

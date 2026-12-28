@@ -16,6 +16,7 @@ dist/
 *.tmp
 .idea/
 .vscode/
+/.codex/config.toml
 *.log
 *.jsonl
 *.jsonl.*
