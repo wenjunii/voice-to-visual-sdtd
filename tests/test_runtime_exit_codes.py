@@ -9,6 +9,7 @@ import numpy as np
 
 from audio_sources import AudioSourceFinished
 from backend_errors import RetryableTranscriptionError
+from osc_output import RecordingOutputPublisher
 from runtime_config import RuntimeConfig
 from streaming_core import AudioSegment
 from tests.test_transcriber_controls import make_pipeline
@@ -90,6 +91,84 @@ class RuntimeExitCodeTests(unittest.TestCase):
                     self.assertEqual(pipeline.audio_status, "error")
                     source.close.assert_called_once_with()
                     pipeline.runtime_logger.exception.assert_not_called()
+
+    def test_processing_failures_stop_capture_without_retry_or_false_completion(self):
+        for reconnectable in (False, True):
+            for stage in ("stream", "finalize"):
+                with self.subTest(reconnectable=reconnectable, stage=stage):
+                    source = self.audio_source(reconnectable=reconnectable)
+                    end = OSError("disconnected") if reconnectable else AudioSourceFinished()
+                    source.read.side_effect = [b"\x01\x00" * 1024, end]
+                    publisher = RecordingOutputPublisher()
+                    pipeline = make_pipeline(
+                        RuntimeConfig(audio_max_consecutive_read_errors=1),
+                        audio_source=source,
+                        output_publisher=publisher,
+                    )
+                    pipeline.vad = Mock()
+                    pipeline.vad.is_speech.return_value = True
+                    pipeline.wait_for_audio_retry = Mock(return_value=False)
+                    error = RuntimeError("internal\nprocessing detail")
+                    if stage == "stream":
+                        pipeline.segmenter.add_chunk = Mock(side_effect=error)
+                    pipeline.segmenter.interrupt = Mock(
+                        side_effect=error if stage == "finalize" else None,
+                        return_value=None,
+                    )
+
+                    self.assertEqual(self.run_pipeline(pipeline), 1)
+
+                    self.assert_closed_with_status(pipeline, 1)
+                    source.open.assert_called_once_with()
+                    source.close.assert_called_once_with()
+                    if stage == "stream":
+                        source.read.assert_called_once_with()
+                        pipeline.segmenter.interrupt.assert_not_called()
+                    else:
+                        self.assertEqual(source.read.call_count, 2)
+                        pipeline.segmenter.interrupt.assert_called_once_with()
+                    pipeline.wait_for_audio_retry.assert_not_called()
+                    pipeline.backend_adapter.transcribe.assert_not_called()
+                    self.assertEqual(pipeline.audio_reconnects, 0)
+                    self.assertFalse(pipeline.audio_source_finished.is_set())
+                    self.assertFalse(pipeline.is_speaking)
+                    self.assertEqual(pipeline.audio_status, "error")
+                    pipeline.runtime_logger.exception.assert_not_called()
+                    pipeline.audio_logger.error.assert_called_once()
+                    event = pipeline.audio_logger.error.call_args.kwargs["extra"]
+                    self.assertEqual(event["event"], "audio_processing_error")
+                    self.assertEqual(event["stage"], stage)
+                    self.assertEqual(event["source_kind"], source.kind)
+                    self.assertEqual(event["error"], "internal processing detail")
+
+                    status = {message.address: message.value for message in publisher.messages}
+                    self.assertEqual(status["/audio_status"], "error")
+                    self.assertEqual(status["/is_speaking"], 0)
+                    self.assertEqual(
+                        status["/audio_error"],
+                        f"Audio processing failed ({stage}: RuntimeError)",
+                    )
+                    self.assertFalse(any(
+                        "internal" in str(message.value) for message in publisher.messages
+                    ))
+
+    def test_recoverable_vad_failure_still_transcribes_the_final_segment(self):
+        source = self.audio_source(reconnectable=False)
+        source.read.side_effect = [b"\x10\x27" * 1024, AudioSourceFinished()]
+        pipeline = make_pipeline(audio_source=source)
+        pipeline.vad = Mock()
+        pipeline.vad.is_speech.side_effect = RuntimeError("detector unavailable")
+
+        self.assertEqual(self.run_pipeline(pipeline), 0)
+
+        self.assert_closed_with_status(pipeline, 0)
+        self.assertTrue(pipeline.audio_source_finished.is_set())
+        self.assertEqual(pipeline.audio_status, "stopped")
+        self.assertEqual(pipeline.last_audio_error, "")
+        pipeline.backend_adapter.transcribe.assert_called_once()
+        self.assertEqual(pipeline.last_text, "adapter transcript")
+        event = pipeline.audio_logger.error.call_args.kwargs["extra"]
+        self.assertEqual(event["event"], "vad_runtime_fallback")
 
     def test_normal_keyboard_interrupt_exits_successfully(self):
         pipeline = make_pipeline()

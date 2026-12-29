@@ -484,6 +484,13 @@ Ctrl+C and terminal audio failures signal the audio and transcription workers th
 
 The live/replay command returns exit code `0` for normal Ctrl+C or completed replay and `1` for a terminal audio failure or an unexpected worker crash. Argument, configuration, and replay/benchmark WAV validation errors return `2`. Launchers can inspect PowerShell's `$LASTEXITCODE` after the command finishes. A recovered microphone error, a failed transcription segment, or exhausted segment retries leaves the session running and does not mark the whole session as failed.
 
+If the bridge cannot process audio, it stops with exit code `1` and sends `error` on `/audio_status`. Check `/audio_error` in TouchDesigner or the `audio_processing_error` log event to see where it stopped:
+
+- `stream`: The bridge could not process an incoming audio block.
+- `finalize`: The bridge could not finish buffered speech at the end of a recording or after an input outage.
+
+For these failures, OSC includes the stage and exception type, such as `Audio processing failed (finalize: RuntimeError)`. The detailed error stays in the structured log. The bridge does not retry a failed segment finalization or report a successful replay. Recoverable microphone read errors and the energy detector fallback still work as usual.
+
 Terminal failure status persists through cleanup, including a worker crash after shutdown was already requested. The `session_stop` log includes `exit_code`, and embedded callers can read `pipeline.exit_code` after `close()` has joined the workers.
 
 If pipeline construction fails or is interrupted, the constructor closes any OSC publisher, transcription backend, and log session it has already created. Caller-supplied components stay open when construction fails. Cleanup errors are logged as `initialization_cleanup_error` when logging is available, and the caller receives the original startup error.
@@ -538,7 +545,7 @@ You can also run `python transcriber.py --test-osc` in the project environment. 
 | `/audio_status` | `starting`, `ready`, `degraded`, `reconnecting`, `error`, or `stopped` |
 | `/audio_source` | `microphone` or `wav_replay` |
 | `/audio_reconnects` | Total microphone reopen attempts during this run |
-| `/audio_error` | Most recent microphone error, cleared after recovery |
+| `/audio_error` | Latest input error (cleared on recovery), or the processing stage and exception type on terminal processing failure |
 | `/audio_device_index` | Resolved PyAudio input-device index, or `-1` for unresolved/default input and WAV replay |
 | `/audio_device_name` | Resolved microphone name or replay filename |
 | `/gender` | Active gender mode |
