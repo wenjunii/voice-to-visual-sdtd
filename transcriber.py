@@ -914,13 +914,31 @@ class RealTimePipeline:
                 source="interrupted",
             )
 
+    def _fail_audio_processing(self, exc, *, stage):
+        # Keep exception details in the redacted log, not in outbound OSC.
+        self.is_speaking = False
+        self.last_audio_error = f"Audio processing failed ({stage}: {type(exc).__name__})"
+        self.audio_status = "error"
+        self.request_shutdown("audio_processing_error", failed=True)
+        self.audio_logger.error(
+            "%s; stopping the pipeline",
+            self.last_audio_error,
+            extra={
+                "event": "audio_processing_error",
+                "source_kind": self.audio_source.kind,
+                "stage": stage,
+                "error": self.clean_audio_error(exc),
+            },
+        )
+        self.send_runtime_status(force=True)
+
     def audio_callback(self):
         reconnect_attempt = 0
         source = self.audio_source
 
         while self.is_running:
             opened = False
-            finished = False
+            reached_eof = False
             failure = None
             try:
                 source.open()
@@ -960,17 +978,7 @@ class RealTimePipeline:
                     try:
                         data = source.read()
                     except AudioSourceFinished:
-                        self.finalize_interrupted_audio()
-                        self.audio_source_finished.set()
-                        finished = True
-                        self.audio_logger.info(
-                            "Finite audio source completed",
-                            extra={
-                                "event": "audio_source_completed",
-                                "source_kind": source.kind,
-                                "source_name": source.name,
-                            },
-                        )
+                        reached_eof = True
                         break
                     except AudioSourceStopped:
                         break
@@ -988,10 +996,11 @@ class RealTimePipeline:
                             not source.reconnectable
                             or consecutive_read_errors >= max_read_errors
                         ):
-                            raise RuntimeError(
+                            failure = RuntimeError(
                                 "audio source read failed "
                                 f"{consecutive_read_errors} consecutive times: {exc}"
-                            ) from exc
+                            )
+                            break
 
                         self.audio_logger.warning(
                             "Audio source read failed; retrying current stream",
@@ -1022,28 +1031,39 @@ class RealTimePipeline:
                         self.send_runtime_status(force=True)
                     consecutive_read_errors = 0
                     reconnect_attempt = 0
-                    try:
-                        self.process_audio_data(
-                            data, scene_generation=scene_generation
-                        )
-                    except Exception as exc:
-                        self.audio_logger.error(
-                            "Audio processing failed",
-                            extra={
-                                "event": "audio_processing_error",
-                                "error": self.clean_audio_error(exc),
-                            },
-                        )
+                    self.process_audio_data(data, scene_generation=scene_generation)
             except Exception as exc:
+                # Read errors are handled at source.read(). Reopening a device
+                # cannot repair a processing failure after a successful open.
+                if opened:
+                    self._fail_audio_processing(exc, stage="stream")
+                    return
                 failure = exc
             finally:
                 source.close()
 
-            if finished or failure is None or not self.is_running:
+            if not reached_eof and (failure is None or not self.is_running):
                 break
 
+            # Flush exactly once, before reporting EOF or attempting to reconnect.
             if opened:
-                self.finalize_interrupted_audio()
+                try:
+                    self.finalize_interrupted_audio()
+                except Exception as exc:
+                    self._fail_audio_processing(exc, stage="finalize")
+                    return
+            if reached_eof:
+                self.audio_source_finished.set()
+                self.audio_logger.info(
+                    "Finite audio source completed",
+                    extra={
+                        "event": "audio_source_completed",
+                        "source_kind": source.kind,
+                        "source_name": self.audio_device_name,
+                    },
+                )
+                break
+
             self.is_speaking = False
             self.last_audio_error = self.clean_audio_error(failure)
             if (
